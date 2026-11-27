@@ -40,7 +40,13 @@ interface GameState {
   removeGame: (gameId: number) => void;
 }
 
-export const useGameStore = create<GameState>((set, get) => ({
+export const useGameStore = create<GameState>((set, get) => {
+  // 请求序号：每次拉取都递增。筛选切换时旧请求可能晚于新请求返回，
+  // 只有序号最新、且筛选条件仍与当前一致的响应才允许写入列表；
+  // 过期响应直接丢弃，不碰列表、页码和 loading。
+  let requestSeq = 0;
+
+  return {
   games: [],
   filter: { size: 20, scope: 'campus' },
   loading: false,
@@ -50,27 +56,31 @@ export const useGameStore = create<GameState>((set, get) => ({
 
   fetchGames: async (reset = false) => {
     const owner=useAuthStore.getState().user?.id;
-    const { filter, loading, hasMore } = get();
-    if (loading) return;
+    const { filter, hasMore } = get();
     if (!reset && !hasMore) return;
 
+    const seq = ++requestSeq;
+    const requestFilter = { ...filter };
     const page = reset ? 1 : get().page;
     set({ loading: true, error: null });
 
     try {
-      const res = await gamesApi.fetchGames({ ...filter, page });
+      const res = await gamesApi.fetchGames({ ...requestFilter, page });
       if(owner!==useAuthStore.getState().user?.id)return;
+      if (seq !== requestSeq) return;
+      if (JSON.stringify(requestFilter) !== JSON.stringify(get().filter)) return;
       const body = (res as any).data || res;
       const gameList = body.games || body;
       const newGames = reset ? gameList : [...get().games, ...gameList];
       set({
         games: newGames,
         page: page + 1,
-        hasMore: gameList.length >= (filter.size || 20),
+        hasMore: gameList.length >= (requestFilter.size || 20),
         loading: false,
       });
     } catch (err) {
       if(owner!==useAuthStore.getState().user?.id)return;
+      if (seq !== requestSeq) return;
       set({ loading: false, error: getErrorMessage(err) });
     }
   },
@@ -136,4 +146,5 @@ export const useGameStore = create<GameState>((set, get) => ({
       games: state.games.filter((g) => g.id !== gameId),
     }));
   },
-}));
+  };
+});

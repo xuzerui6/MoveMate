@@ -4,6 +4,7 @@ import Dialog from '../../components/Dialog';
  * 支持切换登录/注册模式
  * 注册需要校园邮箱验证码
  */
+import { isAxiosError } from 'axios';
 import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../../hooks/useAuth';
@@ -85,7 +86,11 @@ const Login: React.FC = () => {
   const { login, register, loading, error, clearError } = useAuth();
 
   const [bootstrapError,setBootstrapError]=useState('');
-  const [mode, setMode] = useState<'login' | 'register'>('login');
+  const [mode, setMode] = useState<'login' | 'register' | 'reset'>(() => { const m = (location.state as any)?.mode; return m === 'register' || m === 'reset' ? m : 'login'; });
+  const [resetting, setResetting] = useState(false);
+  const [resetComplete, setResetComplete] = useState(false);
+  const [sendError, setSendError] = useState('');
+  const [recoveryNotice, setRecoveryNotice] = useState('');
 
   // 登录字段
   const [email, setEmail] = useState('');
@@ -125,7 +130,8 @@ const Login: React.FC = () => {
   };
 
   const handleSendCode = async () => {
-    if (schoolClosed) {
+    setSendError('');
+    if (mode === 'register' && schoolClosed) {
       setValidationErrors({ school: SCHOOL_CLOSED_MESSAGE });
       return;
     }
@@ -135,13 +141,19 @@ const Login: React.FC = () => {
     }
     setVerifyCodeSending(true);
     try {
-      await client.post('/verify/send', { email: email.trim() });
-      setVerifyCodeSent(true);
-      startCountdown();
+      if (mode === 'reset') {
+        await client.post('/auth/forgot-password', { email: email.trim() });
+        setRecoveryNotice('如果该邮箱已验证，你将收到重置验证码');
+      } else {
+        await client.post('/verify/send', { email: email.trim() });
+        setVerifyCodeSent(true);
+        startCountdown();
+      }
       setValidationErrors({});
-    } catch (err: any) {
-      const msg = err?.response?.data?.message || '发送失败，请稍后再试';
-      setValidationErrors({ verify: msg });
+    } catch (error) {
+      setSendError(isAxiosError(error) && error.response?.status === 429
+        ? '发送太频繁，请稍后重试'
+        : getErrorMessage(error));
     } finally {
       setVerifyCodeSending(false);
     }
@@ -173,6 +185,9 @@ const Login: React.FC = () => {
     setValidationErrors({});
     setAgreed(false);
     setPasswordVisible(false);
+    setVerifyCode('');
+    setSendError('');
+    setRecoveryNotice('');
   }, [mode]);
 
   useEffect(() => {
@@ -221,8 +236,8 @@ const Login: React.FC = () => {
     const submittedPassword = normalizePasswordForSubmit(password);
     if (!submittedPassword) {
       errors.password = '请输入密码';
-    } else if (mode === 'register' && submittedPassword.length < 6) {
-      errors.password = '密码至少 6 位';
+    } else if (mode !== 'login' && (submittedPassword.length < 6 || submittedPassword.length > 32)) {
+      errors.password = '密码须为 6 至 32 位';
     }
 
     if (mode === 'register') {
@@ -250,12 +265,14 @@ const Login: React.FC = () => {
       }
     }
 
+    if (mode === 'reset' && !/^\d{6}$/.test(verifyCode.trim())) errors.verify = '请输入 6 位验证码';
     setValidationErrors(errors);
     return Object.keys(errors).length === 0;
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    setResetComplete(false);
     if (!validate()) return;
 
     // 粘贴带进来的首尾空白在提交前裁掉（只裁首尾，密码中间的空格原样保留）；
@@ -263,6 +280,23 @@ const Login: React.FC = () => {
     const submittedPassword = normalizePasswordForSubmit(password);
     if (mode === 'login') {
       await login({ email: email.trim(), password: submittedPassword });
+    } else if (mode === 'reset') {
+      setResetting(true);
+      setValidationErrors({});
+      try {
+        await client.post('/auth/reset-password', {
+          email: email.trim(),
+          code: verifyCode.trim(),
+          password: submittedPassword,
+        });
+        setPassword('');
+        setMode('login');
+        setResetComplete(true);
+      } catch (error) {
+        setValidationErrors({ verify: getErrorMessage(error) });
+      } finally {
+        setResetting(false);
+      }
     } else {
       await register({
         verify_code: verifyCode.trim(),
@@ -327,6 +361,7 @@ const Login: React.FC = () => {
             <button
               type="button"
               className={`login-seg-btn${mode === 'login' ? ' is-on' : ''}`}
+              disabled={verifyCodeSending || resetting}
               onClick={() => setMode('login')}
             >
               登录
@@ -334,6 +369,7 @@ const Login: React.FC = () => {
             <button
               type="button"
               className={`login-seg-btn${mode === 'register' ? ' is-on' : ''}`}
+              disabled={verifyCodeSending || resetting}
               onClick={() => setMode('register')}
             >
               注册
@@ -344,6 +380,7 @@ const Login: React.FC = () => {
           <form onSubmit={handleSubmit} className="ui-pages-login-login-form">
 {bootstrapError&&<div className="inline-error" role="alert"><p>校区和场地信息暂时无法读取：{bootstrapError}</p><button type="button" className="btn btn--secondary" onClick={()=>window.location.reload()}>重新加载</button></div>}
         {/* 全局错误 */}
+        {mode === 'login' && resetComplete && <p role="status">密码已重置，请重新登录</p>}
         {error && <div className="ui-pages-login-login-globalError">{error}</div>}
 
         {/* 昵称（仅注册） */}
@@ -433,30 +470,39 @@ const Login: React.FC = () => {
               type={mode === 'login' ? 'text' : 'email'}
               autoComplete={mode === 'login' ? 'username' : 'email'}
               id="auth-email" value={email}
-              onChange={(e) => { setEmail(e.target.value); setVerifyCodeSent(false); }}
+              disabled={verifyCodeSending || resetting}
+              onChange={(e) => {
+                setEmail(e.target.value);
+                setVerifyCodeSent(false);
+                setVerifyCode('');
+                setSendError('');
+                setRecoveryNotice('');
+              }}
               placeholder=""
               autoFocus={mode === 'login'}
               className={[`form-input ${validationErrors.email ? 'form-input--error' : ''}`,"ui-pages-login-login-inline-3"].filter(Boolean).join(" ")}
             />
-            {mode === 'register' && (
+            {mode !== 'login' && (
               <button
                 type="button"
                 
                 className={["btn btn--primary","ui-pages-login-login-inline-4"].filter(Boolean).join(" ")}
-                disabled={verifyCodeSending || verifyCountdown > 0 || schoolClosed}
+                disabled={verifyCodeSending || resetting || (mode === 'register' && (verifyCountdown > 0 || schoolClosed))}
                 onClick={handleSendCode}
               >
-                {verifyCodeSending ? '发送中...' : verifyCountdown > 0 ? `${verifyCountdown}s` : '发送验证码'}
+                {verifyCodeSending ? '发送中...' : mode === 'register' && verifyCountdown > 0 ? `${verifyCountdown}s` : '发送验证码'}
               </button>
             )}
           </div>
+          {mode !== 'login' && sendError && <p className="form-error" role="alert">{sendError}</p>}
+          {mode === 'reset' && recoveryNotice && <p role="status">{recoveryNotice}</p>}
           {validationErrors.email && (
             <p className="form-error">{validationErrors.email}</p>
           )}
         </div>
 
         {/* 验证码输入（仅注册且已发送） */}
-        {mode === 'register' && verifyCodeSent && (
+        {(mode === 'reset' || (mode === 'register' && verifyCodeSent)) && (
           <div className="form-group">
             <label className="form-label" htmlFor="auth-verifyCode">验证码 <span className="form-label__required">*</span>
             </label>
@@ -465,6 +511,8 @@ const Login: React.FC = () => {
               type="text"
               id="auth-verifyCode" value={verifyCode}
               onChange={(e) => setVerifyCode(e.target.value)}
+              inputMode="numeric"
+              autoComplete="one-time-code"
               maxLength={6}
             />
             {validationErrors.verify && (
@@ -501,7 +549,7 @@ const Login: React.FC = () => {
               autoCapitalize="none" autoCorrect="off" spellCheck={false}
               id="auth-password" value={password}
               onChange={(e) => setPassword(e.target.value)}
-              placeholder={mode === 'register' ? '至少 6 位密码' : '请输入密码'}
+              placeholder={mode === 'reset' ? '请输入新密码（6 至 32 位）' : mode === 'register' ? '至少 6 位密码' : '请输入密码'}
             />
             <button
               type="button"
@@ -559,10 +607,10 @@ const Login: React.FC = () => {
         <button
           type="submit"
 
-          disabled={loading || (mode === 'register' && schoolClosed)}
+          disabled={loading || resetting || verifyCodeSending || (mode === 'register' && schoolClosed)}
           className={["btn btn--primary btn--lg btn--block","ui-pages-login-login-inline-7"].filter(Boolean).join(" ")}
         >
-          {loading
+          {mode === 'reset' ? (resetting ? '重置中…' : '重置密码') : loading
             ? mode === 'login'
               ? '登录中...'
               : '注册中...'
@@ -570,6 +618,15 @@ const Login: React.FC = () => {
             ? '登录'
             : '注册'}
         </button>
+
+        {mode === 'login' && (
+          <button type="button" className="ui-pages-login-login-switchBtn" onClick={() => {
+            setPassword('');
+            setMode('reset');
+          }}>
+            忘记密码？
+          </button>
+        )}
 
         {/* 切换提示 */}
         <p className="ui-pages-login-login-switchHint">
@@ -579,20 +636,22 @@ const Login: React.FC = () => {
               <button
                 type="button"
                 className="ui-pages-login-login-switchBtn"
-                onClick={() => setMode('register')}
+                disabled={verifyCodeSending || resetting}
+              onClick={() => setMode('register')}
               >
                 立即注册
               </button>
             </>
           ) : (
             <>
-              已有账号？{' '}
+              {mode === 'register' ? '已有账号？ ' : ''}
               <button
                 type="button"
                 className="ui-pages-login-login-switchBtn"
-                onClick={() => setMode('login')}
+                disabled={verifyCodeSending || resetting}
+              onClick={() => setMode('login')}
               >
-                立即登录
+                {mode === 'reset' ? '返回登录' : '立即登录'}
               </button>
             </>
           )}

@@ -20,9 +20,10 @@ const Profile=lazyWithRetry(()=>import('./pages/Profile/Profile'));
 const Feedback=lazyWithRetry(()=>import('./pages/Feedback/Feedback'));
 const Admin=lazyWithRetry(()=>import('./pages/Admin/Admin'));
 import Login from './pages/Login/Login';
+import Landing from './pages/Landing/Landing';
 import { useSocketConnection } from './hooks/useSocket';
 import { useAuthStore } from './stores/authStore';
-import { StoreProvider, useStore } from './features/motion/lib/store';
+import { StoreProvider, GuestStoreProvider, useStore } from './features/motion/lib/store';
 import { HeartRateProvider } from './features/motion/hooks/useHeartRateMonitor';
 import { Home } from './features/motion/pages/Home';
 import './features/gym/gym.css';
@@ -46,9 +47,16 @@ function MotionView({children}:{children:React.ReactNode}){const {loaded,loading
 function MotionHome(){const navigate=useNavigate();return <MotionView><Home start={()=>navigate('/train')}/></MotionView>;}
 function MotionAvatar(){const navigate=useNavigate();return <MotionView><Avatar inventory={()=>navigate('/inventory')}/></MotionView>;}
 function GameDetailRoute(){const {id}=useParams();const navigate=useNavigate();return <RouteErrorBoundary resetKey={id} onBack={()=>navigate('/groups')}><GameDetail/></RouteErrorBoundary>;}
+function RootRoute(){
+  const isLoggedIn = useAuthStore(s=>s.isLoggedIn);
+  const token = localStorage.getItem('token');
+  if (!isLoggedIn && !token) return <Landing/>;
+  return <ProtectedRoute><Layout/></ProtectedRoute>;
+}
 function Pages(){return <BrowserRouter><ErrorBoundary><AvatarPreview/><Suspense fallback={<div className="motion-loading">正在加载…</div>}><Routes>
   <Route path="/login" element={<Login/>}/>
-  <Route path="/" element={<ProtectedRoute><Layout/></ProtectedRoute>}>
+  <Route path="/try" element={<GuestStoreProvider><div className="motion-view"><Training guest/></div></GuestStoreProvider>}/>
+  <Route path="/" element={<RootRoute/>}>
     <Route index element={<MotionHome/>}/><Route path="train" element={<div className="motion-view"><Training/></div>}/>
     <Route path="train/schedule" element={<div className="motion-view"><TrainingSchedule/></div>}/><Route path="train/settings" element={<div className="motion-view"><TrainingSettings/></div>}/>
     <Route path="train/free" element={<div className="motion-view"><FreeWorkout/></div>}/>

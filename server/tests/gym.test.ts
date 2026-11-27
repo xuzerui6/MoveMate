@@ -919,6 +919,12 @@ test("analytics credits a finished camera session as one set with its stored rep
     { sportType: "hammer_curl", source: "camera" },
     2,
   );
+  // 12 次弯举要几十秒有效时长才合理：把开始时间拨回 30 秒前，
+  // 否则服务端计数封顶会把它按 10 次结算
+  await pool.query("UPDATE sport_sessions SET active_since=$2 WHERE id=$1", [
+    created.id,
+    new Date(Date.now() - 30000).toISOString(),
+  ]);
   await motion.sessionAction(
     created.id,
     owner,

@@ -15,7 +15,7 @@ import ShareCardButton from '../../share/ShareCardButton'
 import { buildLevelCard, buildMotionSetCard, buildStreakCard } from '../../share/cardData'
 import { milestoneCardSvg, setCardSvg } from '../../share/cardSvg'
 const fmt = (seconds:number) => `${String(Math.floor(seconds/60)).padStart(2,'0')}:${String(seconds%60).padStart(2,'0')}`
-export function Summary({result,avatar,home}:{result:WorkoutSession;avatar:()=>void;home:()=>void}) {
+export function Summary({result,avatar,home,guest}:{result:WorkoutSession;avatar:()=>void;home:()=>void;guest?:boolean}) {
   const {state,error,loading,refresh,setActiveOutfit,markOutfitsSeen}=useStore()
   const exercise=exerciseInfo(result.exerciseType),timer=result.source==='timer',demo=result.source==='demo'
   const pendingGrowth=Boolean(error)
@@ -81,6 +81,6 @@ export function Summary({result,avatar,home}:{result:WorkoutSession;avatar:()=>v
     {!timer&&!demo&&<ShareCardButton label="分享本组高光" makeCard={()=>{const data=buildMotionSetCard(result,state.history);return {svg:setCardSvg(data),fileName:`movemate-set-${data.date.short.replace(/\./g,'')}.png`,title:'动伴 · 单组高光'}}}/>}
     {levelCard&&<ShareCardButton label="分享等级里程碑" makeCard={()=>({svg:milestoneCardSvg(levelCard),fileName:`movemate-level-${levelCard.date.short.replace(/\./g,'')}.png`,title:'动伴 · 等级提升'})}/>}
     {streakCard&&<ShareCardButton label="分享连续打卡里程碑" makeCard={()=>({svg:milestoneCardSvg(streakCard),fileName:`movemate-streak-${streakCard.date.short.replace(/\./g,'')}.png`,title:'动伴 · 连续打卡'})}/>}
-    <button className="primary" onClick={home}>返回训练<Icon name="arrow"/></button><button className="text-btn" onClick={avatar}>查看我的形象</button>
+    <button className="primary" onClick={home}>返回训练<Icon name="arrow"/></button>{!guest && <button className="text-btn" onClick={avatar}>查看我的形象</button>}
   </div>
 }

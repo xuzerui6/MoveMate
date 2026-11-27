@@ -4,7 +4,10 @@ import rateLimit from 'express-rate-limit';
 import { AuthService } from '../services/auth.service';
 import { validate } from '../middleware/validate';
 import { authRequired } from '../middleware/auth';
-import { pool } from '../db/pool';
+import { pool, withTransaction } from '../db/pool';
+import bcrypt from 'bcrypt';
+import { consumeResetCode, EmailCooldownError, emailConfigured, ensureEmailCodesTable, registrationCodePending, sendEmailCode, withRegistrationCode } from './verify.routes';
+import { verifyToken } from '../utils/jwt';
 import { verifyCode } from '../services/verify-code.service';
 import { ValidationError } from '../utils/errors';
 
@@ -123,13 +126,17 @@ router.post(
   validate(registerSchema),
   async (req: Request, res: Response, next: NextFunction) => {
     try {
-      const result = await AuthService.register(req.body);
+      const result = await withRegistrationCode(req.body.email, () => AuthService.register(req.body));
       res.status(201).json({
         code: 0,
         message: '注册成功',
         data: result,
       });
     } catch (err) {
+      if (err instanceof EmailCooldownError) {
+        res.status(429).json({ code: 42901, message: '验证码尚未生效，请稍后重试', data: null });
+        return;
+      }
       next(err);
     }
   }
@@ -157,6 +164,75 @@ router.post(
   }
 );
 
+const recoveryEmail = z.string().trim().email('邮箱格式不正确').transform(email => email.toLowerCase());
+const forgotPasswordSchema = z.object({ email: recoveryEmail });
+const resetPasswordSchema = z.object({
+  email: recoveryEmail,
+  code: z.string().regex(/^\d{6}$/, '验证码必须为6位数字'),
+  password: registerSchema.shape.password,
+});
+
+router.post('/forgot-password', authRateLimit, validate(forgotPasswordSchema), async (req, res, next) => {
+  try {
+    if (!emailConfigured()) {
+      res.status(503).json({ code: 50002, message: '邮件服务未配置，请联系管理员', data: null });
+      return;
+    }
+    const { email } = req.body;
+    const { rows } = await pool.query('SELECT id FROM users WHERE email=$1 AND email_verified=1', [email]);
+    if (rows.length) {
+      try {
+        await sendEmailCode(email, 'reset');
+      } catch {
+        // A provider failure or account-specific cooldown must not reveal account existence.
+      }
+    }
+    res.status(202).json({ code: 0, message: '如果该邮箱已验证，你将收到重置验证码', data: null });
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.post('/reset-password', authRateLimit, validate(resetPasswordSchema), async (req, res, next) => {
+  try {
+    const { email, code, password } = req.body;
+    await ensureEmailCodesTable();
+    const passwordHash = await bcrypt.hash(password, 10);
+    const changed = await withTransaction(async db => {
+      const { rows } = await db.query('SELECT id FROM users WHERE email=$1 AND email_verified=1', [email]);
+      if (!rows.length || !await consumeResetCode(db, email, code)) return false;
+      const { id } = rows[0];
+      await db.query("UPDATE users SET password_hash=$1, updated_at=datetime('now') WHERE id=$2", [passwordHash, id]);
+      const cutoff = Date.now();
+      await db.query(
+        `INSERT INTO email_codes(email,code_hash,expires_at,attempts,last_sent_at) VALUES($1,'',$2,0,$3)
+         ON CONFLICT(email) DO UPDATE SET expires_at=$2,last_sent_at=$3`,
+        [`session-cutoff:${id}`, Number.MAX_SAFE_INTEGER, cutoff],
+      );
+      return true;
+    });
+    if (!changed) throw new ValidationError('验证码错误或已过期');
+    res.json({ code: 0, message: '密码已重置，请重新登录', data: null });
+  } catch (error) {
+    next(error);
+  }
+});
+
+const checkSessionCutoff = async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    await ensureEmailCodesTable();
+    const { rows } = await pool.query('SELECT last_sent_at FROM email_codes WHERE email=$1', [`session-cutoff:${req.user!.id}`]);
+    const { iat } = verifyToken(req.headers.authorization!.slice(7));
+    if (rows.length && (iat ?? 0) <= Math.floor(Number(rows[0].last_sent_at) / 1000)) {
+      res.status(401).json({ code: 40103, message: '会话已失效，请重新登录', data: null });
+      return;
+    }
+    next();
+  } catch (error) {
+    next(error);
+  }
+};
+
 /**
  * POST /auth/verify-email — 验证校园邮箱
  * 权限：需登录
@@ -165,6 +241,7 @@ router.post(
 router.post(
   '/verify-email',
   authRequired,
+  checkSessionCutoff,
   validate(verifyEmailSchema),
   async (req: Request, res: Response, next: NextFunction) => {
     try {
@@ -173,7 +250,7 @@ router.post(
         return;
       }
       // 真正校验验证码：code 以用户邮箱为 key 存储在 verify-code.service
-      const valid = await verifyCode(req.user.email, req.body.code);
+      const valid = !registrationCodePending(req.user.email) && await verifyCode(req.user.email, req.body.code);
       if (!valid) {
         throw new ValidationError('验证码错误或已过期');
       }
@@ -196,6 +273,7 @@ router.post(
 router.post(
   '/refresh-token',
   authRequired,
+  checkSessionCutoff,
   async (req: Request, res: Response, next: NextFunction) => {
     try {
       if (!req.user) {

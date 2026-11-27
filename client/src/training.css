@@ -203,3 +203,10 @@
 .training-hud-lost span{font-size:17px;opacity:.94}
 /* 语音断开大信号：只说事实（断开），同时说清计数没停 */
 .training-voice-outage{margin-top:12px;padding:14px 16px;border-radius:14px;background:#a42014;color:#fff;font-size:24px;font-weight:700;line-height:1.3;text-align:center}
+
+/* 访客试训：顶部栏与结算后的登录引导 */
+.training-guest-top{display:flex;justify-content:space-between;align-items:center;margin-bottom:16px}
+.training-guest-cta{margin-top:28px;padding:20px 22px;background:var(--mint);border-radius:var(--radius-lg);text-align:center}
+.training-guest-cta p{font-size:14px;line-height:1.8;color:#3d4a42;margin:0 0 14px}
+.training-guest-cta .primary{display:flex;align-items:center;justify-content:center;width:100%}
+.training-guest-cta .text-btn{display:inline-block;margin-top:12px;font-size:14px;color:var(--color-primary-dark)}

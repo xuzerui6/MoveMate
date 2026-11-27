@@ -35,7 +35,7 @@ const VOICE_LABEL: Record<XiaozhiState, string> = {
   fallback: '语音离线 · 文字反馈可用', failed: '语音暂不可用',
 }
 
-export function Workout({ back, finish, existing, exerciseType }: { exerciseType: CameraExerciseType; back: () => void; finish: (session: WorkoutSession) => Promise<void>; existing?: SportSession }) {
+export function Workout({ back, finish, existing, exerciseType, guest }: { exerciseType: CameraExerciseType; back: () => void; finish: (session: WorkoutSession) => Promise<void>; existing?: SportSession; guest?: boolean }) {
   const exercise = exerciseInfo(exerciseType)
   const { state: appState, startSession, act, sessions, lookupSession } = useStore()
   const restored = useRef(existing).current
@@ -256,12 +256,13 @@ export function Workout({ back, finish, existing, exerciseType }: { exerciseType
       if (!demo && !await pose.start(forceLite)) return
       if (!alive.current || current !== attempt.current) return
       setCreating(true)
-      const row = restored ? await act(restored.id, 'resume',{recognitionStrategy:adaptive&&!demo?'adaptive-v1':'legacy'}) : await startSession(exerciseType, demo ? 'demo' : 'camera',undefined,adaptive&&!demo?'adaptive-v1':'legacy')
+      const wantSource = demo || guest ? 'demo' : 'camera'
+      const row = restored ? await act(restored.id, 'resume',{recognitionStrategy:adaptive&&!demo?'adaptive-v1':'legacy'}) : await startSession(exerciseType, wantSource,undefined,adaptive&&!demo?'adaptive-v1':'legacy')
       if (!alive.current || current !== attempt.current) {
         if (accountToken.current) void fetch('/api/v1/sport-sessions/' + row.id + '/pause', { method: 'POST', headers: { Authorization: 'Bearer ' + accountToken.current, 'Content-Type': 'application/json' }, body: '{}', keepalive: true }).catch(() => undefined)
         return
       }
-      if (row.sportType !== exerciseType || row.source !== (demo ? 'demo' : 'camera')) throw new Error('请返回入口，恢复原动作和来源的记录')
+      if (row.sportType !== exerciseType || row.source !== wantSource) throw new Error('请返回入口，恢复原动作和来源的记录')
       serverId.current = row.id; setPaused(false); setActive(true)
     } catch (error) { if (alive.current) { pose.stop(); setFailure(getErrorMessage(error)) } }
     finally { if (alive.current && current === attempt.current) { setBusy(false); setPreparing(false); setCreating(false); locked.current = false; setPrepPhase(null) } }
@@ -405,7 +406,7 @@ export function Workout({ back, finish, existing, exerciseType }: { exerciseType
       {restored && <p className="restore-copy">已完成 {restored.reps} {exercise.unit} · 有效时长 {format(restored.effectiveSeconds)} · {restored.source === 'demo' ? '演示，不计 XP' : '真实动作训练'}</p>}
       <div className="prep-chips">
         {lastSession && !restored && <span>上次 {lastSession.reps} {exercise.unit === '次' ? '个' : exercise.unit}</span>}
-        <span>每{exercise.unit} 2 XP</span>
+        {guest ? <span>演示 · 不计 XP</span> : <span>每{exercise.unit} 2 XP</span>}
         <span>目标 20 {exercise.unit}</span>
       </div>
       <p>{exercise.instruction}</p>

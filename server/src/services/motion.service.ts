@@ -6,7 +6,7 @@ import { pushToUser, broadcastToGame } from '../websocket/notification.handler';
 import extended from '../gym/new-recognition.json';
 import {isExtendedRecognition,requireRecognitionVersion,requireStrategyVersion} from '../gym/recognition-version';
 import * as BossFight from './boss-fight.service';
-import {SOUVENIR_CATALOG,SR_ALT_TIER1_SESSIONS,isTier1Movement,unlockedOutfitsMap} from '../utils/avatar-shared';
+import {SOUVENIR_CATALOG,SR_ALT_TIER1_SESSIONS,isTier1Movement,unlockedOutfitsMap,MOVEMENT_TUNING} from '../utils/avatar-shared';
 import {parseStoredLook,unlockedPartsMap,validateAvatarLook} from '../utils/avatar-parts';
 
 export const CAMERA_TYPES = new Set(['squat','jumping_jack','high_knees','push_up',...Object.keys(extended)]);
@@ -17,7 +17,17 @@ export const SIDE_COUNT_TYPES = new Set(['standing_leg_curl','one_arm_row','moun
 export const SPORT_RATES: Record<string, number> = { running: 3, swimming: 3, basketball: 2, badminton: 2, soccer: 2, volleyball: 2, tennis: 2, table_tennis: 2, dance: 2, taekwondo: 2 };
 export function calculateXp(type: string, seconds: number, reps: number, source: string): number {
   if (source === 'demo') return 0;
-  return CAMERA_TYPES.has(type) && source === 'camera' ? reps * 2 : Math.floor(seconds * (SPORT_RATES[type] || 1) / 60);
+  if (CAMERA_TYPES.has(type) && source === 'camera') return Math.min(reps, maxCameraReps(type, seconds)) * 2;
+  return Math.floor(seconds * (SPORT_RATES[type] || 1) / 60);
+}
+/** 摄像头计数合理性上限：沿用打怪调参的人体极限速率（次/秒），
+ * 未列入调参表的动作默认 2 次/秒；按服务端有效运动时长换算，
+ * 另加 10 次余量覆盖断网补传的突发上报。超过上限的次数不产生 XP。 */
+export const XP_REPS_SLACK = 10;
+export const XP_DEFAULT_MAX_REPS_PER_SEC = 2;
+export function maxCameraReps(type: string, seconds: number): number {
+  const rate = (MOVEMENT_TUNING as Record<string, { maxRepsPerSec: number }>)[type]?.maxRepsPerSec ?? XP_DEFAULT_MAX_REPS_PER_SEC;
+  return Math.floor(Math.max(0, seconds) * rate) + XP_REPS_SLACK;
 }
 export function progress(totalXp: number) {
   let level = 1, xp = totalXp;
@@ -186,7 +196,16 @@ function cleanMetrics(data:any, previous:any={}) {
 }
 async function settle(row: SessionRow, eligible = true) {
   if (row.settled) return row;
-  const xp = eligible ? calculateXp(row.sport_type,Math.floor(Number(row.effective_ms)/1000),row.reps,row.source) : 0;
+  const seconds = Math.floor(Number(row.effective_ms)/1000);
+  if (row.source === 'camera' && CAMERA_TYPES.has(row.sport_type)) {
+    const capped = maxCameraReps(row.sport_type, seconds);
+    if (row.reps > capped) {
+      // 只封顶 XP，不改写已存次数：打怪换绑的基准、统计与分析都以原始累计为准，
+      // 改写会把旧计数的贡献算错；可疑结算记一条日志留证。
+      console.warn('[motion] suspicious settle capped', JSON.stringify({ userId: row.user_id, sessionId: row.id, sportType: row.sport_type, reps: row.reps, effectiveSeconds: seconds, cappedReps: capped }));
+    }
+  }
+  const xp = eligible ? calculateXp(row.sport_type,seconds,row.reps,row.source) : 0;
   await pool.query('INSERT INTO motion_profiles(user_id) VALUES($1) ON CONFLICT(user_id) DO NOTHING',[row.user_id]);
   const inserted = await pool.query('INSERT INTO xp_ledger(session_id,user_id,xp,created_at) VALUES($1,$2,$3,$4) ON CONFLICT(session_id) DO NOTHING RETURNING session_id',[row.id,row.user_id,xp,new Date().toISOString()]);
   if (inserted.rowCount) await pool.query('UPDATE motion_profiles SET total_xp=total_xp+$2 WHERE user_id=$1',[row.user_id,xp]);

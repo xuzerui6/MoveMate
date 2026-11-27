@@ -38,7 +38,10 @@ function generateCode(): string {
 
 /** 校验邮箱后缀 */
 export function isAllowedEmail(email: string): boolean {
-  return ALLOWED_EMAIL_SUFFIXES.some(suffix => email.toLowerCase().endsWith(suffix));
+  const normalized = email.toLowerCase();
+  // 仅 preview 环境允许创始人用个人 Gmail 做发信验收；生产环境不受影响。
+  if (process.env.INSTANCE === 'preview' && normalized === 'xuzerui6@gmail.com') return true;
+  return ALLOWED_EMAIL_SUFFIXES.some(suffix => normalized.endsWith(suffix));
 }
 
 /**

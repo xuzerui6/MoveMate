@@ -152,3 +152,64 @@ test('gameStore.fetchGames with an empty first page clears the list and stops pa
     restore();
   }
 });
+
+test('gameStore drops a stale filter response that arrives after a newer one', async () => {
+  const originalAdapter = client.defaults.adapter;
+  const pending: Array<{ params: Record<string, unknown>; resolve: (value: any) => void }> = [];
+  client.defaults.adapter = async (config) => {
+    const params = (config.params ?? {}) as Record<string, unknown>;
+    return new Promise((resolve) => pending.push({ params, resolve }));
+  };
+  const flush = () => new Promise((r) => setTimeout(r, 0));
+  const respond = (entry: (typeof pending)[number]) => {
+    const games =
+      entry.params.sport_type === 'basketball' ? [gameFixture(101)] : [gameFixture(201)];
+    entry.resolve({
+      status: 200,
+      statusText: 'OK',
+      headers: {},
+      config: {},
+      data: {
+        code: 0,
+        message: 'success',
+        data: { games, pagination: { page: 1, page_size: 20, total: 1, total_pages: 1 } },
+      },
+    });
+  };
+  try {
+    resetStore();
+    // 第一次筛选：请求发出后故意不回，让它在途
+    useGameStore.getState().setFilter({ sport_type: 'running' } as any);
+    await flush();
+    await flush();
+    assert.equal(pending.length, 1);
+    assert.equal(pending[0]?.params.sport_type, 'running');
+
+    // 换筛选：新请求必须发出，不能被旧请求的 loading 拦住
+    useGameStore.getState().setFilter({ sport_type: 'basketball' } as any);
+    await flush();
+    await flush();
+    assert.equal(pending.length, 2);
+    assert.equal(pending[1]?.params.sport_type, 'basketball');
+
+    // 新响应先到：列表是篮球的局
+    respond(pending[1]!);
+    await flush();
+    await flush();
+    let state = useGameStore.getState();
+    assert.deepEqual(state.games.map((g) => g.id), [101]);
+    assert.equal(state.loading, false);
+    assert.equal(state.page, 2);
+
+    // 旧响应后到：必须丢弃，不能把跑步的局写回篮球筛选下
+    respond(pending[0]!);
+    await flush();
+    await flush();
+    state = useGameStore.getState();
+    assert.deepEqual(state.games.map((g) => g.id), [101]);
+    assert.equal(state.page, 2);
+    assert.equal(state.loading, false);
+  } finally {
+    client.defaults.adapter = originalAdapter;
+  }
+});

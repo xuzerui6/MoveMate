@@ -110,6 +110,9 @@ test('new outfits share existing unlock rules, reject unauthorized choices and p
   assert.equal(state.unlockedOutfits.sea_runner,true);assert.equal(state.unlockedOutfits.violet_court,false);
   for(let i=0;i<3;i++) {
     const row=await motion.createSession(owner.user.id,{sportType:'squat',source:'camera'});
+    // 500 次深蹲要 5 分钟有效时长才合理：把开始时间拨回 300 秒前，
+    // 否则服务端计数封顶会把它按 10 次结算（这正是封顶要拦的情形）
+    if(i===2) await pool.query('UPDATE sport_sessions SET active_since=$2 WHERE id=$1',[row.id,new Date(Date.now()-300000).toISOString()]);
     await motion.sessionAction(row.id,owner.user.id,'finish',{reps:i===2?500:1,formScore:95});
   }
   state=await motion.trainingState(owner.user.id);
@@ -403,6 +406,25 @@ test('sport rates use only volume and round accumulated seconds', () => {
   assert.equal(motion.calculateXp('squat',300,20,'camera'),40);
   assert.equal(motion.calculateXp('squat',300,20,'demo'),0);
   assert.equal(motion.calculateXp('squat',300,0,'camera'),0);
+  // 摄像头计数按有效时长封顶：深蹲 60 秒最多 60*2+10=130 次，开合跳 60 秒最多 190 次
+  assert.equal(motion.maxCameraReps('squat',60),130);
+  assert.equal(motion.calculateXp('squat',60,500,'camera'),260);
+  assert.equal(motion.calculateXp('jumping_jack',60,500,'camera'),380);
+  assert.equal(motion.maxCameraReps('squat',0),10);
+  assert.equal(motion.calculateXp('squat',0,500,'camera'),20);
+});
+
+test('camera settle caps XP by effective time, keeps reported reps', async () => {
+  const owner=await account('camera-cap');
+  const baseline=await motion.trainingState(owner.user.id);
+  const row=await motion.createSession(owner.user.id,{sportType:'squat',source:'camera'});
+  // 0 秒有效时长上报 500 次：XP 只按封顶的 10 次发（20 XP），
+  // 原始次数原样留存（打怪换绑与统计都以它为准），不改写
+  const finished=await motion.sessionAction(row.id,owner.user.id,'finish',{reps:500});
+  assert.equal(finished.reps,500);
+  assert.equal(finished.xpEarned,20);
+  const state=await motion.trainingState(owner.user.id);
+  assert.equal(state.totalXp-baseline.totalXp,20);
 });
 
 test('personal timing excludes pauses, recovers and settles once across simultaneous requests', async()=>{

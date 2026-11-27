@@ -102,3 +102,48 @@ export function StoreProvider({children}:{children:React.ReactNode}) {
   </Context.Provider>;
 }
 export function useStore(){const value=useContext(Context);if(!value)throw new Error('StoreProvider missing');return value;}
+
+/**
+ * 访客试训用的本地 Store：与 Store 同接口，但不发任何需要鉴权的请求。
+ * 会话只活在内存里，刷新即丢；结算固定 0 XP、来源固定记 'demo'，
+ * 下游（Summary、History、奖励统计）因此全部按演示处理。
+ */
+export function GuestStoreProvider({children}:{children:React.ReactNode}) {
+  const [state,setState]=useState(initialState);
+  const [sessions,setSessions]=useState<SportSession[]>([]);
+  const sessionsRef=useRef(sessions); sessionsRef.current=sessions;
+  const stateRef=useRef(state); stateRef.current=state;
+  const refresh=useCallback(async()=>{},[]);
+  const startSession=useCallback(async(sportType:string,source:string,gameId?:number)=>{
+    const row:SportSession={id:crypto.randomUUID(),workoutId:undefined,gameId:gameId??null,sportType,source,status:'running',effectiveSeconds:0,reps:0,xpEarned:0,settled:false,startTime:new Date().toISOString(),endTime:null,metrics:{}};
+    setSessions(cur=>[row,...cur]);
+    return row;
+  },[]);
+  const lookupSession=useCallback(async(id:string)=>sessionsRef.current.find(item=>item.id===id),[]);
+  const act=useCallback(async(id:string,action:string,data:any={})=>{
+    const current=sessionsRef.current.find(item=>item.id===id);
+    if(!current)throw new Error('找不到这次训练，请返回重进');
+    const next:SportSession={...current,
+      status:action==='pause'?'paused':action==='resume'?'running':action==='finish'?'completed':current.status,
+      reps:typeof data?.reps==='number'?data.reps:current.reps,
+      effectiveSeconds:typeof data?.effectiveSeconds==='number'?data.effectiveSeconds:current.effectiveSeconds,
+      metrics:{...current.metrics,...(data?.metrics||{})},
+      endTime:action==='finish'?new Date().toISOString():current.endTime,
+    };
+    setSessions(cur=>cur.map(item=>item.id===id?next:item));
+    return next;
+  },[]);
+  const finishWorkout=useCallback(async(raw:WorkoutSession)=>{
+    const before=stateRef.current;
+    const result={...raw,source:'demo' as const,xpEarned:0,settled:false,baseXpEarned:0,missionXpEarned:0,growthPending:false,
+      endTime:raw.endTime||new Date().toISOString(),
+      xpBefore:before.xp,xpAfter:before.xp,levelBefore:before.level,levelAfter:before.level,
+      unlocked:[] as string[],unlockedOutfits:[] as any};
+    setState(cur=>({...cur,history:[{...result},...cur.history]}));
+    setSessions(cur=>cur.map(item=>item.id===raw.id?{...item,status:'completed',endTime:result.endTime,reps:result.reps,effectiveSeconds:result.durationSeconds}:item));
+    return result;
+  },[]);
+  const localBool=useCallback(async()=>true,[]);
+  const value:Store={state,sessions,loading:false,loaded:true,source:'unavailable',error:'',refresh,startSession,lookupSession,act,finishWorkout,equip:localBool,setAvatarGender:localBool,setActiveOutfit:localBool,markOutfitsSeen:localBool,setAvatarLook:localBool};
+  return <Context.Provider value={value}>{children}</Context.Provider>;
+}
